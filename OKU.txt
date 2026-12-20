@@ -1,0 +1,33 @@
+GGCORD masaüstü uygulaması
+==========================
+Siteyi açar. Bilgisayarda bir oyun açılınca profiline otomatik "X oynuyor" yazar,
+oyun kapanınca kaldırır. Her 15 saniyede açık programların adlarına bakar (tasklist). Bilinen oyunlar games-db.json içinde, bilinen oyun olmayan programlar notgames.json içinde; listede olmayanlar sadece yeni bir program açıldığında klasörden tanınır.
+
+Oyunu nasıl tanır (liste gerekmez):
+  - Steam, Epic, GOG, Ubisoft, EA, Xbox, Riot, Rockstar klasörlerinde kurulu bir oyun açılırsa
+    oyunu klasör adından tanır (Steam'de oyunun gerçek adını okur).
+  - WhatsApp, Chrome, Discord gibi programlar bu klasörlerde olmadığı için oyun sayılmaz.
+  - Başlatıcıların kendisi (Steam, Epic Launcher) ve hata/anti-cheat yardımcıları sayılmaz.
+
+games.json ayarları:
+  "klasorler": oyunlarını kurduğun kendi klasörler, örn: ["D:\\Oyunlar"]. Bu klasörün
+               içindeki her program oyun sayılır, adı alt klasör adıdır.
+  "adlar":     "program.exe": "Görünecek Ad"  (adı değiştirmek veya listede olmayan oyunu eklemek için)
+  "yoksay":    ["program.exe"]  (oyun diye yazmasını istemediklerin)
+
+Kurulum (Node.js kurulu olmalı): npm install  ->  npm start
+Kurulum dosyası için: npm run build  (veya GitHub Actions ile otomatik)
+
+Yeni sürüm yayınlamak:
+  1) package.json içinde "version" numarasını yükselt (örn. 1.1.1)
+  2) git tag v1.1.1  ->  git push --tags
+  3) GitHub Actions kurulum dosyasını ve latest.yml'i Releases'e ekler
+  Kurulu uygulamalar açılışta bir kere bakar, yeni sürümü indirir ve kapanınca kurar.
+  (GitHub deposu herkese açık olmalı.)
+
+Games.json'u kurulu sürümde şuraya koyabilirsin: %APPDATA%\GGCORD\games.json
+
+Hafıza: uygulama ggcord-hafiza.json dosyasını (%APPDATA%\GGCORD içinde) tutar.
+  - Klasörden tanıdığı oyunları öğrenir; sonraki sefer PowerShell gerekmez.
+  - "Oyun değil" dediği programları 7 gün hatırlar.
+  Sıfırlamak için bu dosyayı sil.
