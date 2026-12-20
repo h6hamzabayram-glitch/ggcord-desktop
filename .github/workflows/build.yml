@@ -18,7 +18,9 @@ jobs:
         with:
           node-version: 20
       - run: npm install
-      - run: npx electron-builder --win nsis --publish never -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
+      - name: Build
+        shell: bash
+        run: npx electron-builder --win nsis --publish never -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
       - uses: actions/upload-artifact@v4
         with:
           name: GGCORD-windows
