@@ -1,6 +1,6 @@
 {
   "name": "ggcord-desktop",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "GGCORD masaüstü uygulaması (otomatik oyun durumu)",
   "main": "main.js",
   "scripts": {
