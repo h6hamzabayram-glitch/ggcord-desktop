@@ -1,7 +1,7 @@
 {
   "name": "ggcord-desktop",
-  "version": "1.1.1",
-  "description": "GGCORD masaüstü uygulaması (otomatik oyun durumu)",
+  "version": "1.2.0",
+  "description": "GGCORD",
   "main": "main.js",
   "scripts": {
     "start": "electron .",
@@ -17,6 +17,9 @@
     "files": [
       "main.js",
       "preload.js",
+      "overlay.html",
+      "overlay-preload.js",
+      "picker.js",
       "detect.js",
       "games.json",
       "games-db.json",

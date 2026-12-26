@@ -1,13 +1,14 @@
-const { app, BrowserWindow, shell, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, shell, Tray, Menu, nativeImage, ipcMain, screen } = require('electron');
 const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const { detectGame, detectByNames } = require('./detect');
 const { createCache } = require('./cache');
+const { setupScreenShare } = require('./picker');
 
 const SITE_URL = 'https://ggcord16.vercel.app';
 const POLL_MS = 15000;
-const MIN_SCAN_GAP_MS = 30000; // yol tabanli (agir) taramalar arasi en az sure
+const MIN_SCAN_GAP_MS = 30000;
 
 function loadCfg() {
   const cfg = { db: {}, adlar: {}, klasorler: [], yoksay: [] };
@@ -26,7 +27,6 @@ function loadCfg() {
   return cfg;
 }
 
-// Hafif tarama: sadece exe adlari. Windows'ta tasklist (PowerShell yok), diger sistemlerde ps.
 function listProcessNames() {
   return new Promise((resolve) => {
     if (process.platform === 'win32') {
@@ -43,7 +43,6 @@ function listProcessNames() {
   });
 }
 
-// Agir tarama: tam exe yollari (veritabaninda olmayan oyunlari klasorden tanimak icin). Sadece Windows.
 function listProcessPaths() {
   return new Promise((resolve) => {
     if (process.platform !== 'win32') return resolve([]);
@@ -62,17 +61,17 @@ let tray = null;
 let isQuitting = false;
 let warnedTray = false;
 let autoUpdater = null;
-let updateReady = null; // indirilen yeni surum numarasi
+let updateReady = null;
 const startHidden = process.argv.includes('--hidden');
 const gotLock = app.requestSingleInstanceLock();
 const cfg = loadCfg();
 
-let pathGame = null;      // yol taramasinda bulunan { name, exe, path }
+let pathGame = null;
 let lastPathScan = 0;
 let polling = false;
 let cache = null;
-const verified = new Set(); // bu oturumda yolu dogrulanan ogrenilmis oyunlar
-const rejected = new Set(); // yolu uyusmayan (baska klasorden ayni ad) ogrenilmis kayitlar
+const verified = new Set();
+const rejected = new Set();
 const GENERIC = new Set(['game.exe', 'launcher.exe', 'main.exe', 'start.exe', 'client.exe', 'run.exe', 'app.exe', 'win64.exe', 'play.exe', 'bin.exe']);
 const EXE_OK = /^[\w .!()+\-]+\.exe$/i;
 const lc = (o) => new Set(Object.keys(o || {}).map((k) => k.toLowerCase()));
@@ -80,7 +79,6 @@ const fixedNames = new Set([...lc(cfg.db), ...lc(cfg.adlar)]);
 
 function dirOf(p) { return String(p || '').toLowerCase().replace(/\//g, '\\').replace(/\\[^\\]*$/, ''); }
 
-// Tek bir exe adinin su an calisan kopyalarinin yollari (ogrenilmis kaydi dogrulamak icin)
 function listPathsOf(exe) {
   return new Promise((resolve) => {
     if (process.platform !== 'win32' || !EXE_OK.test(exe)) return resolve([]);
@@ -104,7 +102,6 @@ async function poll() {
     const lower = new Set(exes.map((x) => x.split(/[\\/]/).pop().toLowerCase()));
 
     let hit = detectByNames(exes, effectiveCfg());
-    // Ogrenilmis (sabit listede olmayan) kayit: ilk seferde klasoru dogrula
     if (hit && cache.learned[hit.exe] && !fixedNames.has(hit.exe) && !verified.has(hit.exe)) {
       const ps = await listPathsOf(hit.exe);
       const want = dirOf(cache.learned[hit.exe].path);
@@ -120,9 +117,8 @@ async function poll() {
     if (hit) {
       found = hit.name;
     } else {
-      if (pathGame && !lower.has(pathGame.exe)) pathGame = null; // oyun kapandi
+      if (pathGame && !lower.has(pathGame.exe)) pathGame = null;
       if (!pathGame) {
-        // Sadece daha once kontrol etmedigimiz yeni bir program adi varsa agir taramayi yap
         const hasNew = [...lower].some((n) => !cache.knownNot(n));
         if (hasNew && Date.now() - lastPathScan >= MIN_SCAN_GAP_MS) {
           lastPathScan = Date.now();
@@ -130,7 +126,7 @@ async function poll() {
           if (pathGame) {
             lower.delete(pathGame.exe);
             if (EXE_OK.test(pathGame.exe) && !GENERIC.has(pathGame.exe)) {
-              cache.learn(pathGame.exe, pathGame.name, pathGame.path); // bir dahaki sefere PowerShell gerekmez
+              cache.learn(pathGame.exe, pathGame.name, pathGame.path);
               verified.add(pathGame.exe);
               rejected.delete(pathGame.exe);
             }
@@ -152,7 +148,55 @@ async function poll() {
 
 function send() {
   if (win && !win.isDestroyed()) win.webContents.send('ggcord-game', current ? { game: current, since: currentSince } : '');
+  updateOverlayVisibility();
 }
+
+let overlayWin = null;
+let lastOverlayData = { inCall: false, participants: [] };
+
+function createOverlayWindow() {
+  const area = screen.getPrimaryDisplay().workArea;
+  overlayWin = new BrowserWindow({
+    width: 240,
+    height: 400,
+    x: area.x + area.width - 250,
+    y: area.y + 20,
+    frame: false,
+    transparent: true,
+    alwaysOnTop: true,
+    skipTaskbar: true,
+    resizable: false,
+    movable: false,
+    focusable: false,
+    hasShadow: false,
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'overlay-preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false
+    }
+  });
+  try { overlayWin.setAlwaysOnTop(true, 'screen-saver'); } catch (e) {}
+  try { overlayWin.setIgnoreMouseEvents(true, { forward: true }); } catch (e) {}
+  try { overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (e) {}
+  overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
+  overlayWin.on('closed', () => { overlayWin = null; });
+}
+
+function updateOverlayVisibility() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  const shouldShow = !!(current && lastOverlayData.inCall && lastOverlayData.participants && lastOverlayData.participants.length);
+  if (shouldShow && !overlayWin.isVisible()) overlayWin.showInactive();
+  else if (!shouldShow && overlayWin.isVisible()) overlayWin.hide();
+}
+
+ipcMain.on('ggcord-overlay', (_e, data) => {
+  lastOverlayData = data && typeof data === 'object' ? data : { inCall: false, participants: [] };
+  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('overlay-data', lastOverlayData);
+  updateOverlayVisibility();
+});
 
 function showWindow() {
   if (!win || win.isDestroyed()) return;
@@ -194,7 +238,6 @@ function createTray() {
   } catch (e) { tray = null; }
 }
 
-// Otomatik guncelleme (sadece kurulmus surumde): GitHub Releases'e bakar, arka planda indirir.
 function setupUpdater() {
   if (!app.isPackaged) return;
   let autoUpdater_;
@@ -202,7 +245,7 @@ function setupUpdater() {
   autoUpdater = autoUpdater_;
   autoUpdater.logger = null;
   autoUpdater.autoDownload = true;
-  autoUpdater.autoInstallOnAppQuit = true; // uygulama kapaninca kendiliginden kurulur
+  autoUpdater.autoInstallOnAppQuit = true;
   autoUpdater.on('update-downloaded', (info) => {
     updateReady = info && info.version ? info.version : 'yeni';
     if (tray) {
@@ -213,7 +256,6 @@ function setupUpdater() {
     }
   });
   autoUpdater.on('error', () => {});
-  // Sadece uygulama acilirken bir kere kontrol eder
   try { autoUpdater.checkForUpdates().catch(() => {}); } catch (e) {}
 }
 
@@ -230,16 +272,17 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false // pencere gizliyken de baglanti ve oyun durumu duzgun calissin
+      backgroundThrottling: true
     }
   });
+  win.maximize();
+  setupScreenShare(win, SITE_URL);
   win.loadURL(SITE_URL);
   win.webContents.on('did-finish-load', send);
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
   });
-  // Pencereyi kapatinca uygulama kapanmasin, sistem tepsisine insin (oyun algilama devam etsin)
   win.on('close', (e) => {
     if (isQuitting || !tray) return;
     e.preventDefault();
@@ -250,6 +293,10 @@ function createWindow() {
     }
   });
 }
+
+ipcMain.on('ggcord-active', (_e, isActive) => {
+  if (win && !win.isDestroyed()) win.webContents.setBackgroundThrottling(!isActive);
+});
 
 if (!gotLock) {
   app.quit();
@@ -262,6 +309,7 @@ if (!gotLock) {
     cfg.learned = cache.learned;
     createTray();
     createWindow();
+    createOverlayWindow();
     setupUpdater();
     poll();
     setInterval(poll, POLL_MS);
