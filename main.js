@@ -1,7 +1,7 @@
 const { app, BrowserWindow, shell, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { detectGame, detectByNames } = require('./detect');
+const { detectGame, detectByNames, iconCandidates, steamIconFile } = require('./detect');
 const { setupScreenShare } = require('./picker');
 const { windowedProcesses, foregroundPath, keyDown } = require('./windows');
 
@@ -54,14 +54,26 @@ function pickGame(list) {
   return best;
 }
 
-async function iconOf(file) {
+function iconUrl(img) {
+  if (img.isEmpty()) return '';
+  const url = (img.getSize().width > 48 ? img.resize({ width: 48, height: 48 }) : img).toDataURL();
+  return url.length < 20000 ? url : '';
+}
+
+async function iconOf(file, name) {
+  const steamRoots = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].filter(Boolean).map((p) => path.join(p, 'Steam'));
   try {
-    const img = await app.getFileIcon(file, { size: 'normal' });
-    const url = img.isEmpty() ? '' : img.toDataURL();
-    return url.length < 20000 ? url : '';
-  } catch (e) {
-    return '';
+    const steam = steamIconFile(file, cfg, steamRoots);
+    const url = steam ? iconUrl(nativeImage.createFromPath(steam)) : '';
+    if (url) return url;
+  } catch (e) {}
+  for (const exe of iconCandidates(file, name, cfg)) {
+    try {
+      const url = iconUrl(await app.getFileIcon(path.normalize(exe), { size: 'normal' }));
+      if (url) return url;
+    } catch (e) {}
   }
+  return '';
 }
 
 async function poll() {
@@ -73,7 +85,7 @@ async function poll() {
     current = name;
     currentSince = game ? game.since : 0;
     currentIcon = '';
-    const icon = game ? await iconOf(game.file) : '';
+    const icon = game ? await iconOf(game.file, name) : '';
     if (current !== name) return;
     currentIcon = icon;
     send();
