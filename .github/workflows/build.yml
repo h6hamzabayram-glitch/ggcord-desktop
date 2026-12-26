@@ -18,6 +18,7 @@ jobs:
         with:
           node-version: 20
       - run: npm install
+      - run: node test.js
       - name: Build
         shell: bash
         run: npx electron-builder --win nsis --publish never -c.publish.provider=github -c.publish.owner=${{ github.repository_owner }} -c.publish.repo=${{ github.event.repository.name }}
