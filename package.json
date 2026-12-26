@@ -1,6 +1,6 @@
 {
   "name": "ggcord-desktop",
-  "version": "1.2.0",
+  "version": "1.4.0",
   "description": "GGCORD",
   "main": "main.js",
   "scripts": {
@@ -21,10 +21,9 @@
       "overlay-preload.js",
       "picker.js",
       "detect.js",
+      "windows.js",
       "games.json",
       "games-db.json",
-      "cache.js",
-      "notgames.json",
       "icon.png"
     ],
     "win": {
@@ -40,6 +39,7 @@
     "artifactName": "GGCORD-Setup-${version}.${ext}"
   },
   "dependencies": {
-    "electron-updater": "^6.3.9"
+    "electron-updater": "^6.3.9",
+    "koffi": "^2.9.0"
   }
 }

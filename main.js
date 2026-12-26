@@ -1,14 +1,12 @@
-const { app, BrowserWindow, shell, Tray, Menu, nativeImage, ipcMain, screen } = require('electron');
-const { execFile } = require('child_process');
+const { app, BrowserWindow, shell, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { detectGame, detectByNames } = require('./detect');
-const { createCache } = require('./cache');
 const { setupScreenShare } = require('./picker');
+const { windowedProcesses, foregroundPath, keyDown } = require('./windows');
 
 const SITE_URL = 'https://ggcord16.vercel.app';
 const POLL_MS = 15000;
-const MIN_SCAN_GAP_MS = 30000;
 
 function loadCfg() {
   const cfg = { db: {}, adlar: {}, klasorler: [], yoksay: [] };
@@ -27,140 +25,141 @@ function loadCfg() {
   return cfg;
 }
 
-function listProcessNames() {
-  return new Promise((resolve) => {
-    if (process.platform === 'win32') {
-      execFile('tasklist', ['/fo', 'csv', '/nh'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
-        if (err) return resolve([]);
-        resolve(out.split(/\r?\n/).map((l) => (l.match(/^"([^"]+)"/) || [])[1]).filter(Boolean));
-      });
-    } else {
-      execFile('ps', ['-A', '-o', 'comm='], { maxBuffer: 8 * 1024 * 1024 }, (err, out) => {
-        if (err) return resolve([]);
-        resolve(out.split('\n').map((l) => l.trim()).filter(Boolean));
-      });
-    }
-  });
-}
-
-function listProcessPaths() {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32') return resolve([]);
-    const cmd = '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath } | ForEach-Object { $_.ExecutablePath }';
-    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
-      if (err) return resolve([]);
-      resolve(out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
-    });
-  });
-}
-
 let win = null;
 let current = null;
 let currentSince = 0;
+let currentIcon = '';
 let tray = null;
 let isQuitting = false;
 let warnedTray = false;
 let autoUpdater = null;
 let updateReady = null;
 const startHidden = process.argv.includes('--hidden');
+const OLD_LOGIN_NAME = 'electron.app.' + app.getName();
+const dataDir = app.getPath('userData');
+app.setName('GGCORD');
+app.setPath('userData', dataDir);
+app.setAppUserModelId('com.ggcord.desktop');
 const gotLock = app.requestSingleInstanceLock();
 const cfg = loadCfg();
 
-let pathGame = null;
-let lastPathScan = 0;
-let polling = false;
-let cache = null;
-const verified = new Set();
-const rejected = new Set();
-const GENERIC = new Set(['game.exe', 'launcher.exe', 'main.exe', 'start.exe', 'client.exe', 'run.exe', 'app.exe', 'win64.exe', 'play.exe', 'bin.exe']);
-const EXE_OK = /^[\w .!()+\-]+\.exe$/i;
-const lc = (o) => new Set(Object.keys(o || {}).map((k) => k.toLowerCase()));
-const fixedNames = new Set([...lc(cfg.db), ...lc(cfg.adlar)]);
-
-function dirOf(p) { return String(p || '').toLowerCase().replace(/\//g, '\\').replace(/\\[^\\]*$/, ''); }
-
-function listPathsOf(exe) {
-  return new Promise((resolve) => {
-    if (process.platform !== 'win32' || !EXE_OK.test(exe)) return resolve([]);
-    const cmd = "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='" + exe + "'\" | ForEach-Object { $_.ExecutablePath }";
-    execFile('powershell', ['-NoProfile', '-NonInteractive', '-Command', cmd], { windowsHide: true, maxBuffer: 1024 * 1024 }, (err, out) => {
-      if (err) return resolve([]);
-      resolve(out.split(/\r?\n/).map((l) => l.trim()).filter(Boolean));
-    });
-  });
+function pickGame(list) {
+  let best = null;
+  for (const p of list) {
+    const hit = (p.file && detectGame([p.file], cfg)) || detectByNames([p.exe], cfg);
+    if (!hit) continue;
+    const since = p.since || Date.now();
+    if (!best || since > best.since) best = { name: hit.name, since, file: p.file };
+  }
+  return best;
 }
 
-function effectiveCfg() {
-  return rejected.size ? Object.assign({}, cfg, { yoksay: cfg.yoksay.concat([...rejected]) }) : cfg;
+async function iconOf(file) {
+  try {
+    const img = await app.getFileIcon(file, { size: 'normal' });
+    const url = img.isEmpty() ? '' : img.toDataURL();
+    return url.length < 20000 ? url : '';
+  } catch (e) {
+    return '';
+  }
 }
 
 async function poll() {
-  if (polling) return;
-  polling = true;
-  try {
-    const exes = await listProcessNames();
-    const lower = new Set(exes.map((x) => x.split(/[\\/]/).pop().toLowerCase()));
-
-    let hit = detectByNames(exes, effectiveCfg());
-    if (hit && cache.learned[hit.exe] && !fixedNames.has(hit.exe) && !verified.has(hit.exe)) {
-      const ps = await listPathsOf(hit.exe);
-      const want = dirOf(cache.learned[hit.exe].path);
-      if (!ps.length || !want || ps.some((p) => dirOf(p) === want)) {
-        verified.add(hit.exe);
-      } else {
-        rejected.add(hit.exe);
-        hit = detectByNames(exes, effectiveCfg());
-      }
-    }
-
-    let found;
-    if (hit) {
-      found = hit.name;
-    } else {
-      if (pathGame && !lower.has(pathGame.exe)) pathGame = null;
-      if (!pathGame) {
-        const hasNew = [...lower].some((n) => !cache.knownNot(n));
-        if (hasNew && Date.now() - lastPathScan >= MIN_SCAN_GAP_MS) {
-          lastPathScan = Date.now();
-          pathGame = detectGame(await listProcessPaths(), effectiveCfg());
-          if (pathGame) {
-            lower.delete(pathGame.exe);
-            if (EXE_OK.test(pathGame.exe) && !GENERIC.has(pathGame.exe)) {
-              cache.learn(pathGame.exe, pathGame.name, pathGame.path);
-              verified.add(pathGame.exe);
-              rejected.delete(pathGame.exe);
-            }
-          }
-          lower.forEach((n) => cache.markNot(n));
-        }
-      }
-      found = pathGame ? pathGame.name : null;
-    }
-    if (found !== current) {
-      current = found;
-      currentSince = found ? Date.now() : 0;
-      send();
-    }
-  } finally {
-    polling = false;
+  const list = windowedProcesses();
+  if (!list) return;
+  const game = pickGame(list);
+  const name = game ? game.name : null;
+  if (name !== current) {
+    current = name;
+    currentSince = game ? game.since : 0;
+    currentIcon = '';
+    const icon = game ? await iconOf(game.file) : '';
+    if (current !== name) return;
+    currentIcon = icon;
+    send();
   }
 }
 
 function send() {
-  if (win && !win.isDestroyed()) win.webContents.send('ggcord-game', current ? { game: current, since: currentSince } : '');
-  updateOverlayVisibility();
+  if (win && !win.isDestroyed()) win.webContents.send('ggcord-game', current ? { game: current, since: currentSince, icon: currentIcon } : '');
 }
 
 let overlayWin = null;
+let overlayReady = false;
+
+const MUTE_KEYS = ['', 'Control+Shift+M', 'F8', 'F9', 'F10'];
+const PTT_KEYS = [5, 6, 86, 20, 162, 164];
+const settings = { muteKey: '', ptt: false, pttKey: 6, corner: 'tr', opacity: 100, onlySpeaking: false };
+let keysActive = false;
+let pttTimer = null;
+let shortcut = '';
+
+function sendAction(action) {
+  if (win && !win.isDestroyed()) win.webContents.send('ggcord-action', action);
+}
+
+function applyKeys() {
+  if (shortcut) globalShortcut.unregister(shortcut);
+  shortcut = '';
+  if (pttTimer) clearInterval(pttTimer);
+  pttTimer = null;
+  if (!keysActive) return;
+  if (settings.ptt) {
+    let last = null;
+    pttTimer = setInterval(() => {
+      const down = keyDown(settings.pttKey) === true;
+      if (down === last) return;
+      last = down;
+      sendAction({ type: 'ptt', down });
+    }, 30);
+  } else if (settings.muteKey) {
+    if (globalShortcut.register(settings.muteKey, () => sendAction({ type: 'mute' }))) shortcut = settings.muteKey;
+    else sendAction({ type: 'keyfail' });
+  }
+}
+
+function overlayBounds() {
+  const area = screen.getPrimaryDisplay().workArea;
+  return {
+    x: settings.corner.endsWith('l') ? area.x + 10 : area.x + area.width - 250,
+    y: settings.corner.startsWith('b') ? area.y + area.height - 420 : area.y + 20,
+    width: 240,
+    height: 400
+  };
+}
+
+function overlayData() {
+  const all = lastOverlayData.participants || [];
+  return Object.assign({}, lastOverlayData, {
+    participants: settings.onlySpeaking ? all.filter((p) => p.speaking) : all,
+    bottom: settings.corner.startsWith('b')
+  });
+}
+
+function styleOverlay() {
+  if (!overlayWin || overlayWin.isDestroyed()) return;
+  overlayWin.setBounds(overlayBounds());
+  overlayWin.setOpacity(settings.opacity / 100);
+  if (overlayReady) overlayWin.webContents.send('overlay-data', overlayData());
+}
+
+ipcMain.on('ggcord-settings', (_e, data) => {
+  if (!data || typeof data !== 'object') return;
+  const before = [settings.muteKey, settings.ptt, settings.pttKey].join();
+  if (MUTE_KEYS.includes(data.muteKey)) settings.muteKey = data.muteKey;
+  if (PTT_KEYS.includes(data.pttKey)) settings.pttKey = data.pttKey;
+  if (['tr', 'tl', 'br', 'bl'].includes(data.corner)) settings.corner = data.corner;
+  if (Number.isFinite(data.opacity)) settings.opacity = Math.min(100, Math.max(30, data.opacity));
+  settings.ptt = !!data.ptt;
+  settings.onlySpeaking = !!data.onlySpeaking;
+  if ([settings.muteKey, settings.ptt, settings.pttKey].join() !== before) applyKeys();
+  styleOverlay();
+});
 let lastOverlayData = { inCall: false, participants: [] };
 
 function createOverlayWindow() {
-  const area = screen.getPrimaryDisplay().workArea;
   overlayWin = new BrowserWindow({
-    width: 240,
-    height: 400,
-    x: area.x + area.width - 250,
-    y: area.y + 20,
+    ...overlayBounds(),
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -181,20 +180,71 @@ function createOverlayWindow() {
   try { overlayWin.setAlwaysOnTop(true, 'screen-saver'); } catch (e) {}
   try { overlayWin.setIgnoreMouseEvents(true, { forward: true }); } catch (e) {}
   try { overlayWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch (e) {}
-  overlayWin.loadFile(path.join(__dirname, 'overlay.html'));
-  overlayWin.on('closed', () => { overlayWin = null; });
+  overlayWin.setOpacity(settings.opacity / 100);
+  const created = overlayWin;
+  overlayReady = false;
+  created.webContents.once('did-finish-load', () => {
+    if (overlayWin !== created) return;
+    overlayReady = true;
+    created.webContents.send('overlay-data', overlayData());
+    updateOverlayVisibility();
+  });
+  created.loadFile(path.join(__dirname, 'overlay.html'));
+  created.on('closed', () => { if (overlayWin === created) overlayWin = null; });
+}
+
+let watcher = null;
+let gameFocused = false;
+
+function checkForeground() {
+  const file = foregroundPath();
+  const focused = !!file && !!detectGame([file], cfg);
+  if (focused === gameFocused) return;
+  gameFocused = focused;
+  updateOverlayVisibility();
+}
+
+function startWatcher() {
+  if (watcher) return;
+  watcher = setInterval(checkForeground, 500);
+}
+
+function stopWatcher() {
+  gameFocused = false;
+  if (watcher) clearInterval(watcher);
+  watcher = null;
+}
+
+function destroyOverlay() {
+  const old = overlayWin;
+  overlayWin = null;
+  overlayReady = false;
+  if (old && !old.isDestroyed()) old.destroy();
 }
 
 function updateOverlayVisibility() {
-  if (!overlayWin || overlayWin.isDestroyed()) return;
-  const shouldShow = !!(current && lastOverlayData.inCall && lastOverlayData.participants && lastOverlayData.participants.length);
-  if (shouldShow && !overlayWin.isVisible()) overlayWin.showInactive();
-  else if (!shouldShow && overlayWin.isVisible()) overlayWin.hide();
+  const inCall = !!(lastOverlayData.inCall && lastOverlayData.participants && lastOverlayData.participants.length);
+  if (!inCall) {
+    stopWatcher();
+    destroyOverlay();
+    return;
+  }
+  startWatcher();
+  if (!gameFocused) {
+    if (overlayWin && overlayWin.isVisible()) overlayWin.hide();
+    return;
+  }
+  if (!overlayWin) createOverlayWindow();
+  else if (overlayReady && !overlayWin.isVisible()) { overlayWin.showInactive(); overlayWin.moveTop(); }
 }
 
 ipcMain.on('ggcord-overlay', (_e, data) => {
   lastOverlayData = data && typeof data === 'object' ? data : { inCall: false, participants: [] };
-  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('overlay-data', lastOverlayData);
+  if (overlayWin && !overlayWin.isDestroyed()) overlayWin.webContents.send('overlay-data', overlayData());
+  if (!!lastOverlayData.inCall !== keysActive) {
+    keysActive = !!lastOverlayData.inCall;
+    applyKeys();
+  }
   updateOverlayVisibility();
 });
 
@@ -213,11 +263,34 @@ function setAutoStart(on) {
   try { app.setLoginItemSettings({ openAtLogin: on, path: exePath(), args: ['--hidden'] }); } catch (e) {}
 }
 
+function migrateAutoStart() {
+  if (!app.isPackaged || process.platform !== 'win32') return;
+  try {
+    const s = app.getLoginItemSettings({ path: exePath(), args: ['--hidden'] });
+    if ((s.launchItems || []).some((i) => i.name === OLD_LOGIN_NAME)) {
+      app.setLoginItemSettings({ openAtLogin: false, name: OLD_LOGIN_NAME });
+      setAutoStart(true);
+    }
+  } catch (e) {}
+}
+
+let updateState = null;
+function sendUpdate(state) {
+  if (state) updateState = state;
+  if (updateState && win && !win.isDestroyed()) win.webContents.send('ggcord-update', updateState);
+}
+
+function installUpdate() {
+  if (!updateReady || !autoUpdater) return;
+  isQuitting = true;
+  try { autoUpdater.quitAndInstall(true, true); } catch (e) { app.quit(); }
+}
+
+ipcMain.on('ggcord-update-install', installUpdate);
+
 function trayMenu() {
   const items = [{ label: "GGCORD'u aç", click: showWindow }];
-  if (updateReady) {
-    items.push({ label: 'Yeni sürümü yükle ve yeniden başlat (' + updateReady + ')', click: () => { isQuitting = true; try { autoUpdater.quitAndInstall(); } catch (e) { app.quit(); } } });
-  }
+  if (updateReady) items.push({ label: 'Güncelle (' + updateReady + ')', click: installUpdate });
   items.push(
     { label: 'Windows ile başlat', type: 'checkbox', checked: autoStartEnabled(), enabled: app.isPackaged, click: (item) => setAutoStart(item.checked) },
     { label: 'Sürüm ' + app.getVersion(), enabled: false },
@@ -246,17 +319,22 @@ function setupUpdater() {
   autoUpdater.logger = null;
   autoUpdater.autoDownload = true;
   autoUpdater.autoInstallOnAppQuit = true;
+  const check = () => {
+    if (updateReady) return;
+    try { autoUpdater.checkForUpdates().catch(() => {}); } catch (e) {}
+  };
+  autoUpdater.on('update-available', (info) => sendUpdate({ version: (info && info.version) || '', percent: 0, ready: false }));
+  autoUpdater.on('download-progress', (p) => {
+    if (updateState && !updateReady) sendUpdate({ version: updateState.version, percent: Math.round(p.percent || 0), ready: false });
+  });
   autoUpdater.on('update-downloaded', (info) => {
-    updateReady = info && info.version ? info.version : 'yeni';
-    if (tray) {
-      try {
-        tray.setContextMenu(trayMenu());
-        tray.displayBalloon({ title: 'GGCORD güncellemesi hazır', content: 'Sürüm ' + updateReady + ' indirildi. Simgeye sağ tıklayıp "Yeni sürümü yükle" de veya uygulamayı kapat, kendiliğinden kurulur.' });
-      } catch (e) {}
-    }
+    updateReady = (info && info.version) || 'yeni';
+    sendUpdate({ version: updateReady, percent: 100, ready: true });
+    if (tray) tray.setContextMenu(trayMenu());
   });
   autoUpdater.on('error', () => {});
-  try { autoUpdater.checkForUpdates().catch(() => {}); } catch (e) {}
+  check();
+  setInterval(check, 30 * 60 * 1000);
 }
 
 function createWindow() {
@@ -278,7 +356,7 @@ function createWindow() {
   win.maximize();
   setupScreenShare(win, SITE_URL);
   win.loadURL(SITE_URL);
-  win.webContents.on('did-finish-load', send);
+  win.webContents.on('did-finish-load', () => { send(); sendUpdate(); });
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: 'deny' };
@@ -303,17 +381,13 @@ if (!gotLock) {
 } else {
   app.on('second-instance', showWindow);
   app.whenReady().then(() => {
-    let builtinNot = [];
-    try { builtinNot = JSON.parse(fs.readFileSync(path.join(__dirname, 'notgames.json'), 'utf8')); } catch (e) {}
-    cache = createCache(path.join(app.getPath('userData'), 'ggcord-hafiza.json'), builtinNot);
-    cfg.learned = cache.learned;
+    migrateAutoStart();
     createTray();
     createWindow();
-    createOverlayWindow();
     setupUpdater();
     poll();
     setInterval(poll, POLL_MS);
   });
-  app.on('before-quit', () => { isQuitting = true; if (cache) cache.save(); });
+  app.on('before-quit', () => { isQuitting = true; stopWatcher(); keysActive = false; applyKeys(); });
   app.on('window-all-closed', () => app.quit());
 }

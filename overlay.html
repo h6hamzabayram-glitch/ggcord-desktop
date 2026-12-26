@@ -61,6 +61,10 @@
 
   function render(data) {
     const box = document.getElementById('list');
+    const low = !!(data && data.bottom);
+    box.style.height = low ? '100vh' : '';
+    box.style.boxSizing = 'border-box';
+    box.style.justifyContent = low ? 'flex-end' : '';
     if (!data || !data.inCall || !data.participants || !data.participants.length) {
       box.innerHTML = '';
       return;

@@ -1,7 +1,8 @@
 GGCORD masaüstü uygulaması
 ==========================
 Siteyi açar. Bilgisayarda bir oyun açılınca profiline otomatik "X oynuyor" yazar,
-oyun kapanınca kaldırır. Her 15 saniyede açık programların adlarına bakar (tasklist). Bilinen oyunlar games-db.json içinde, bilinen oyun olmayan programlar notgames.json içinde; listede olmayanlar sadece yeni bir program açıldığında klasörden tanınır.
+oyun kapanınca kaldırır. Sadece penceresi açık olan programlar oyun sayılır; birden fazla oyun açıksa
+en son açılan görünür.
 
 Oyunu nasıl tanır (liste gerekmez):
   - Steam, Epic, GOG, Ubisoft, EA, Xbox, Riot, Rockstar klasörlerinde kurulu bir oyun açılırsa
@@ -26,8 +27,3 @@ Yeni sürüm yayınlamak:
   (GitHub deposu herkese açık olmalı.)
 
 Games.json'u kurulu sürümde şuraya koyabilirsin: %APPDATA%\GGCORD\games.json
-
-Hafıza: uygulama ggcord-hafiza.json dosyasını (%APPDATA%\GGCORD içinde) tutar.
-  - Klasörden tanıdığı oyunları öğrenir; sonraki sefer PowerShell gerekmez.
-  - "Oyun değil" dediği programları 7 gün hatırlar.
-  Sıfırlamak için bu dosyayı sil.

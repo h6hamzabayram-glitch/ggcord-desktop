@@ -11,7 +11,7 @@ const LIBS = [
   /Rockstar Games[\\/]([^\\/]+)/i
 ];
 
-const BAD_FOLDER = /^(launcher|riot client|social club|epic online services|directxredist|steamworks shared|steamvr|steam controller configs|steam linux runtime.*|proton.*|common|redist|_commonredist)$/i;
+const BAD_FOLDER = /^(launcher|riot client|social club|epic online services|directxredist|steamworks shared|steamvr|steam controller configs|steam linux runtime.*|proton.*|riot vanguard|wallpaper_engine|common|redist|_commonredist)$/i;
 const BAD_EXE = /(crash|helper|setup|unins|redist|vcredist|dxsetup|easyanticheat|beservice|battleye|launcher|updater|installer|webhelper|overlay|cefsubprocess|errorreporter|reporter|dotnet|anticheat)/i;
 
 const acfCache = new Map();
@@ -41,15 +41,17 @@ function steamName(fullPath, folder) {
 
 function norm(p) { return String(p || '').toLowerCase().replace(/\//g, '\\'); }
 
+const namesCache = new WeakMap();
+
 function buildNames(cfg) {
+  if (namesCache.has(cfg)) return namesCache.get(cfg);
   const names = {};
   Object.keys(cfg.learned || {}).forEach((k) => { if (cfg.learned[k] && cfg.learned[k].name) names[k.toLowerCase()] = String(cfg.learned[k].name); });
   Object.keys(cfg.db || {}).forEach((k) => { names[k.toLowerCase()] = String(cfg.db[k]); });
   Object.keys(cfg.adlar || {}).forEach((k) => { names[k.toLowerCase()] = String(cfg.adlar[k]); });
+  namesCache.set(cfg, names);
   return names;
 }
-
-// Sadece exe adlarina bakar (hizli, yol gerekmez). Kullanicinin games.json'u veritabanini ezer.
 function detectByNames(exeNames, cfg) {
   const names = buildNames(cfg);
   const ignore = new Set((cfg.yoksay || []).map((x) => String(x).toLowerCase()));
@@ -60,8 +62,6 @@ function detectByNames(exeNames, cfg) {
   }
   return null;
 }
-
-// Tam yola bakar (klasor tabanli tahmin: Steam, Epic vb.)
 function detectGame(paths, cfg) {
   const names = buildNames(cfg);
   const ignore = new Set((cfg.yoksay || []).map((x) => String(x).toLowerCase()));
