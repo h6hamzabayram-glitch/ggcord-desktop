@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, Tray, Menu, nativeImage, ipcMain, screen, globalShortcut } = require('electron');
+const { app, BrowserWindow, shell, Tray, Menu, nativeImage, ipcMain, screen } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { detectGame, detectByNames, iconCandidates, steamIconFile } = require('./detect');
@@ -101,51 +101,62 @@ let overlayReady = false;
 
 const MUTE_KEYS = ['', 'Control+Shift+M', 'F8', 'F9', 'F10'];
 const PTT_KEYS = [5, 6, 86, 20, 162, 164];
-const settings = { muteKey: '', ptt: false, pttKey: 6, corner: 'tr', opacity: 100, onlySpeaking: false };
+const OVERLAY = { corner: 'tr', offX: 10, offY: 20, display: 0, direction: 'column', enabled: true, always: false, scale: 100, width: 224, avatar: 28, font: 13, gap: 6, radius: 10, bg: 72, opacity: 100, idle: 100, max: 10, avatarOnly: false, ring: true, ringColor: '#23a55a', nameColor: '#f2f3f5', micIcon: true, onlySpeaking: false, hideSelf: false };
+const RANGES = { offX: [0, 1200], offY: [0, 800], display: [0, 3], scale: [60, 200], width: [120, 320], avatar: [18, 64], font: [9, 24], gap: [0, 24], radius: [0, 30], bg: [0, 100], opacity: [20, 100], idle: [10, 100], max: [1, 15] };
+const settings = { muteKey: '', ptt: false, pttKey: 6, ...OVERLAY };
 let keysActive = false;
 let pttTimer = null;
-let shortcut = '';
 
 function sendAction(action) {
   if (win && !win.isDestroyed()) win.webContents.send('ggcord-action', action);
 }
 
+const MUTE_CODES = { 'Control+Shift+M': [0x11, 0x10, 0x4D], F8: [0x77], F9: [0x78], F10: [0x79] };
+
 function applyKeys() {
-  if (shortcut) globalShortcut.unregister(shortcut);
-  shortcut = '';
   if (pttTimer) clearInterval(pttTimer);
   pttTimer = null;
   if (!keysActive) return;
-  if (settings.ptt) {
-    let last = null;
-    pttTimer = setInterval(() => {
-      const down = keyDown(settings.pttKey) === true;
-      if (down === last) return;
-      last = down;
-      sendAction({ type: 'ptt', down });
-    }, 30);
-  } else if (settings.muteKey) {
-    if (globalShortcut.register(settings.muteKey, () => sendAction({ type: 'mute' }))) shortcut = settings.muteKey;
-    else sendAction({ type: 'keyfail' });
-  }
+  const codes = settings.ptt ? [settings.pttKey] : MUTE_CODES[settings.muteKey];
+  if (!codes) return;
+  const pressed = () => codes.every((code) => keyDown(code) === true);
+  let last = pressed();
+  pttTimer = setInterval(() => {
+    const down = pressed();
+    if (down === last) return;
+    last = down;
+    if (settings.ptt) sendAction({ type: 'ptt', down });
+    else if (down) sendAction({ type: 'mute' });
+  }, 30);
 }
 
 function overlayBounds() {
-  const area = screen.getPrimaryDisplay().workArea;
+  const all = screen.getAllDisplays();
+  const area = (all[settings.display] || screen.getPrimaryDisplay()).workArea;
+  const zoom = settings.scale / 100;
+  const rowH = Math.max(settings.avatar + 14, Math.ceil(settings.font * 1.4) + 14);
+  const itemW = settings.avatarOnly ? settings.avatar + 10 : settings.width;
+  const across = settings.direction === 'row';
+  const fit = (value, limit) => Math.min(limit, Math.ceil(value * zoom));
+  const width = fit(across ? settings.max * (itemW + settings.gap) + 16 : settings.width + 16, area.width);
+  const height = fit(across ? rowH + 16 : settings.max * (rowH + settings.gap) + 16, area.height);
+  const [v, h] = settings.corner;
+  const clamp = (value, min, max) => Math.round(Math.min(max, Math.max(min, value)));
+  const x = h === 'l' ? area.x + settings.offX : h === 'r' ? area.x + area.width - width - settings.offX : area.x + (area.width - width) / 2;
+  const y = v === 't' ? area.y + settings.offY : v === 'b' ? area.y + area.height - height - settings.offY : area.y + (area.height - height) / 2;
   return {
-    x: settings.corner.endsWith('l') ? area.x + 10 : area.x + area.width - 250,
-    y: settings.corner.startsWith('b') ? area.y + area.height - 420 : area.y + 20,
-    width: 240,
-    height: 400
+    x: clamp(x, area.x, area.x + area.width - width),
+    y: clamp(y, area.y, area.y + area.height - height),
+    width,
+    height
   };
 }
 
 function overlayData() {
-  const all = lastOverlayData.participants || [];
-  return Object.assign({}, lastOverlayData, {
-    participants: settings.onlySpeaking ? all.filter((p) => p.speaking) : all,
-    bottom: settings.corner.startsWith('b')
-  });
+  const list = (lastOverlayData.participants || []).filter((p) => (!settings.onlySpeaking || p.speaking) && (!settings.hideSelf || !p.me));
+  const style = {};
+  Object.keys(OVERLAY).forEach((key) => { style[key] = settings[key]; });
+  return Object.assign({}, lastOverlayData, { participants: list.slice(0, settings.max), style });
 }
 
 function styleOverlay() {
@@ -155,17 +166,30 @@ function styleOverlay() {
   if (overlayReady) overlayWin.webContents.send('overlay-data', overlayData());
 }
 
+function applyStyle(data) {
+  if (['tl', 'tc', 'tr', 'ml', 'mr', 'bl', 'bc', 'br'].includes(data.corner)) settings.corner = data.corner;
+  if (['column', 'row'].includes(data.direction)) settings.direction = data.direction;
+  for (const [key, [min, max]] of Object.entries(RANGES)) {
+    if (Number.isFinite(data[key])) settings[key] = Math.min(max, Math.max(min, Math.round(data[key])));
+  }
+  for (const key of Object.keys(OVERLAY)) {
+    if (typeof OVERLAY[key] === 'boolean' && typeof data[key] === 'boolean') settings[key] = data[key];
+  }
+  for (const key of ['ringColor', 'nameColor']) {
+    if (/^#[0-9a-f]{6}$/i.test(data[key])) settings[key] = data[key];
+  }
+}
+
 ipcMain.on('ggcord-settings', (_e, data) => {
   if (!data || typeof data !== 'object') return;
   const before = [settings.muteKey, settings.ptt, settings.pttKey].join();
   if (MUTE_KEYS.includes(data.muteKey)) settings.muteKey = data.muteKey;
   if (PTT_KEYS.includes(data.pttKey)) settings.pttKey = data.pttKey;
-  if (['tr', 'tl', 'br', 'bl'].includes(data.corner)) settings.corner = data.corner;
-  if (Number.isFinite(data.opacity)) settings.opacity = Math.min(100, Math.max(30, data.opacity));
+  applyStyle(data);
   settings.ptt = !!data.ptt;
-  settings.onlySpeaking = !!data.onlySpeaking;
   if ([settings.muteKey, settings.ptt, settings.pttKey].join() !== before) applyKeys();
   styleOverlay();
+  updateOverlayVisibility();
 });
 let lastOverlayData = { inCall: false, participants: [] };
 
@@ -236,13 +260,13 @@ function destroyOverlay() {
 
 function updateOverlayVisibility() {
   const inCall = !!(lastOverlayData.inCall && lastOverlayData.participants && lastOverlayData.participants.length);
-  if (!inCall) {
+  if (!inCall || !settings.enabled) {
     stopWatcher();
     destroyOverlay();
     return;
   }
   startWatcher();
-  if (!gameFocused) {
+  if (!gameFocused && !settings.always) {
     if (overlayWin && overlayWin.isVisible()) overlayWin.hide();
     return;
   }

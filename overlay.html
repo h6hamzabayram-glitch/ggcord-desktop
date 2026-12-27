@@ -14,23 +14,31 @@
   #list {
     display: flex;
     flex-direction: column;
-    gap: 6px;
     padding: 8px;
+    box-sizing: border-box;
   }
   .row {
     display: flex;
     align-items: center;
     gap: 8px;
-    background: rgba(20, 22, 26, 0.72);
-    backdrop-filter: blur(6px);
-    border-radius: 10px;
+    background: rgba(20, 22, 26, var(--bg, .72));
+    border-radius: var(--radius, 10px);
+    opacity: var(--idle, 1);
     padding: 6px 10px 6px 6px;
-    box-shadow: 0 2px 6px rgba(0,0,0,0.35);
     transition: box-shadow .15s ease;
   }
-  .row.speaking { box-shadow: 0 0 0 2px #23a55a, 0 2px 6px rgba(0,0,0,0.35); }
+  .row.speaking { opacity: 1; }
+  .row.speaking.ring { box-shadow: 0 0 0 2px var(--ring, #23a55a); }
+  #list.only .row { align-self: flex-start; position: relative; background: none; padding: 3px; }
+  #list.only.right .row { align-self: flex-end; }
+  #list.only.center .row { align-self: center; }
+  #list.across .row { align-self: center; flex: none; width: var(--width, 224px); box-sizing: border-box; }
+  #list.across.only .row { width: auto; }
+  #list.only .name { display: none; }
+  #list.only .icon ~ .icon { right: auto; left: 0; }
+  #list.only .icon { position: absolute; right: 0; bottom: 0; background: #111214; border-radius: 50%; padding: 1px; }
   .avatar {
-    width: 28px; height: 28px;
+    width: var(--avatar, 28px); height: var(--avatar, 28px);
     border-radius: 50%;
     flex: none;
     display: flex; align-items: center; justify-content: center;
@@ -38,11 +46,11 @@
     background-size: cover; background-position: center;
     box-shadow: 0 0 0 2px transparent;
   }
-  .row.speaking .avatar { box-shadow: 0 0 0 2px #23a55a; }
+  .row.speaking.ring .avatar { box-shadow: 0 0 0 2px var(--ring, #23a55a); }
   .name {
     flex: 1;
-    color: #f2f3f5;
-    font-size: 13px;
+    color: var(--name, #f2f3f5);
+    font-size: var(--font, 13px);
     font-weight: 600;
     white-space: nowrap;
     overflow: hidden;
@@ -61,10 +69,16 @@
 
   function render(data) {
     const box = document.getElementById('list');
-    const low = !!(data && data.bottom);
-    box.style.height = low ? '100vh' : '';
-    box.style.boxSizing = 'border-box';
-    box.style.justifyContent = low ? 'flex-end' : '';
+    const st = Object.assign({ corner: 'tr', direction: 'column', scale: 100, width: 224, avatar: 28, font: 13, gap: 6, radius: 10, bg: 72, idle: 100, avatarOnly: false, ring: true, ringColor: '#23a55a', nameColor: '#f2f3f5', micIcon: true }, data && data.style);
+    const place = { t: 'flex-start', l: 'flex-start', m: 'center', c: 'center', b: 'flex-end', r: 'flex-end' };
+    document.body.style.cssText = 'height:100vh;display:flex;flex-direction:column;justify-content:' + place[st.corner[0]] + ';align-items:' + place[st.corner[1]];
+    box.style.zoom = st.scale / 100;
+    box.style.flexDirection = st.direction;
+    box.style.gap = st.gap + 'px';
+    box.style.width = st.direction === 'row' ? '' : st.width + 16 + 'px';
+    const vars = { '--bg': st.bg / 100, '--idle': st.idle / 100, '--radius': st.radius + 'px', '--avatar': st.avatar + 'px', '--font': st.font + 'px', '--width': st.width + 'px', '--ring': st.ringColor, '--name': st.nameColor };
+    Object.keys(vars).forEach((k) => box.style.setProperty(k, vars[k]));
+    box.className = [st.avatarOnly ? 'only' : '', st.direction === 'row' ? 'across' : '', st.corner[1] === 'r' ? 'right' : '', st.corner[1] === 'c' ? 'center' : ''].join(' ');
     if (!data || !data.inCall || !data.participants || !data.participants.length) {
       box.innerHTML = '';
       return;
@@ -72,7 +86,7 @@
     box.innerHTML = '';
     data.participants.forEach((p) => {
       const row = document.createElement('div');
-      row.className = 'row' + (p.speaking ? ' speaking' : '');
+      row.className = 'row' + (p.speaking ? ' speaking' : '') + (st.ring ? ' ring' : '');
 
       const av = document.createElement('div');
       av.className = 'avatar';
@@ -89,12 +103,13 @@
       nm.textContent = p.name || 'Kullanıcı';
       row.appendChild(nm);
 
-      if (!p.mic) {
+      if (st.micIcon && !p.mic) {
         const ic = document.createElement('div');
         ic.className = 'icon';
         ic.innerHTML = MIC_OFF;
         row.appendChild(ic);
-      } else if (p.deaf) {
+      }
+      if (st.micIcon && p.deaf) {
         const ic = document.createElement('div');
         ic.className = 'icon';
         ic.innerHTML = DEAF;

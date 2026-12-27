@@ -20,8 +20,8 @@ Kurulum (Node.js kurulu olmalı): npm install  ->  npm start
 Kurulum dosyası için: npm run build  (veya GitHub Actions ile otomatik)
 
 Yeni sürüm yayınlamak:
-  1) package.json içinde "version" numarasını yükselt (örn. 1.1.1)
-  2) git tag v1.1.1  ->  git push --tags
+  1) Numarayı artırarak yeni tag aç: git tag v1.7.0
+  2) git push --tags (sürüm numarası tag'den otomatik alınır)
   3) GitHub Actions kurulum dosyasını ve latest.yml'i Releases'e ekler
   Kurulu uygulamalar açılışta bir kere bakar, yeni sürümü indirir ve kapanınca kurar.
   (GitHub deposu herkese açık olmalı.)

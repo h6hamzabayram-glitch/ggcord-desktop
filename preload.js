@@ -10,6 +10,7 @@ ipcRenderer.on('ggcord-action', (_e, action) => {
   if (actionCb) actionCb(action);
 });
 contextBridge.exposeInMainWorld('ggcordDesktop', {
+  overlayStyle: 2,
   configure(settings) {
     try { ipcRenderer.send('ggcord-settings', settings); } catch (e) {}
   },
